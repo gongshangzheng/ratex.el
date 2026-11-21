@@ -89,6 +89,25 @@ Org 文件里可以用关键字覆盖全局设置：
 文本、`org-export` 导出的 LaTeX 仍然保留 label。交叉引用（`\ref`、
 `\eqref`）仍然会显示渲染错误，因为单个公式没有文档上下文可以解析它们。
 
+## 终端预览（实验性）
+
+在 Ghostty 中用 `emacs -nw` 或 `neomacs -nw` 预览独立的 `\[...\]` 公式块
+和 `\(...\)` 行内公式，需启用真彩色和 UTF-8，并安装 `rsvg-convert`（macOS：`brew install librsvg`）。开启
+`ratex-mode` 前设置：
+
+```elisp
+(setq ratex-tty-preview t)
+```
+
+光标进入公式时显示源码。`ratex-tty-inline-style` 默认为 `readable`，矩阵等较高或
+较宽的公式可以在原位置占多行。设为 `compact` 后，行内公式一律缩到一行，大矩阵
+会变小。`neomacs -nw` 下也可设为 `baseline`，让多行高的图片与前后文字共用基线行。
+长段落可以继续折行；公式本身无法可靠对齐时才用 `readable` 排版。独立公式块不受影响。
+终端暂不支持 minibuffer/posframe 图片预览、
+tmux 或 screen。同一个 buffer 同时出现在 GUI 和终端窗口时，终端保留源码；
+GUI 照常显示原生 SVG，不受该选项影响。若图片比例或大小不合适，可将
+`ratex-tty-cell-size` 从默认的 `(10 . 20)` 调整为终端字符格的大致像素宽高。
+
 ## 命令一览
 
 | 命令 | 作用 |
@@ -96,7 +115,7 @@ Org 文件里可以用关键字覆盖全局设置：
 | `M-x ratex-mode` | 在当前 buffer 开关预览 |
 | `M-x global-ratex-mode` | 在所有支持的 buffer 开关预览 |
 | `M-x ratex-refresh-previews` | 重新渲染可见区公式 |
-| `M-x ratex-render-buffer` | 在后台分块渲染整个 buffer |
+| `M-x ratex-render-buffer` | 在后台分块渲染整个 buffer（仅 GUI） |
 | `M-x ratex-cancel-render-buffer` | 取消上述后台渲染 |
 | `M-x ratex-convert-delimiters` | 把 `$...$` / `$$...$$` 转成 `\(...\)` / `\[...\]` |
 | `M-x ratex-download-backend` | 重新下载后端二进制 |

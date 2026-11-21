@@ -94,6 +94,30 @@ previewed without it while your buffer — and the LaTeX produced by
 render errors, because a single formula has no document context to resolve
 them.
 
+## Terminal preview (experimental)
+
+To preview standalone `\[...\]` blocks and `\(...\)` inline formulas in
+`emacs -nw` or `neomacs -nw`, use Ghostty with true colour and UTF-8, and
+install `rsvg-convert` (macOS: `brew install librsvg`).
+Enable the backend before turning on `ratex-mode`:
+
+```elisp
+(setq ratex-tty-preview t)
+```
+
+Moving point into a formula shows its source. With the default
+`ratex-tty-inline-style` of `readable`, tall or wide formulas can use multiple
+rows at their original position. Set it to `compact` to keep inline formulas
+to one row, even if that makes large matrices small. Standalone display math
+is unaffected. Try `baseline` in `neomacs -nw` to align a tall image with the
+prose on its baseline row. A long paragraph can continue on later rows. If
+a formula cannot be aligned safely, it uses the `readable` layout. Graphical edit previews
+(minibuffer/posframe) and tmux/screen are not supported in this mode.
+An unsupported terminal, or a buffer also displayed in a GUI frame, keeps the
+TTY source visible. GUI frames keep their native SVG previews regardless of
+this setting. If sizing looks off, adjust `ratex-tty-cell-size` from the default
+`(10 . 20)` to approximate your terminal cell width and height in pixels.
+
 ## Commands
 
 | Command | What it does |
@@ -101,7 +125,7 @@ them.
 | `M-x ratex-mode` | Toggle previews in the current buffer |
 | `M-x global-ratex-mode` | Toggle previews in all supported buffers |
 | `M-x ratex-refresh-previews` | Re-render the visible formulas |
-| `M-x ratex-render-buffer` | Render the whole buffer in background chunks |
+| `M-x ratex-render-buffer` | Render the whole buffer in background chunks (GUI only) |
 | `M-x ratex-cancel-render-buffer` | Cancel that background run |
 | `M-x ratex-convert-delimiters` | Convert `$...$` / `$$...$$` to `\(...\)` / `\[...\]` |
 | `M-x ratex-download-backend` | Re-download the backend binary |

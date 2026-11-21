@@ -11,10 +11,11 @@ for what the package does and how to use it, see the [README](../README.md).
   - `ratex-core.el`: backend process management, download, diagnostics
   - `ratex-math-detect.el`: fragment detection
   - `ratex-overlays.el`: overlays and display styles
-  - `ratex-render.el`: rendering client, scheduling, previews
+  - `ratex-render.el`: shared rendering client and GUI preview scheduler
+  - `ratex-tty.el`: opt-in Ghostty display and per-window placement tracking
   - `ratex.el`: minor mode and hooks
 - `bin/`: helper scripts
-- `test/`: Emacs-side tests (`emacs -Q --batch -L lisp -l test/ratex-tests.el -f ert-run-tests-batch-and-exit`)
+- `test/`: ERT tests (`emacs -Q --batch -L lisp -l test/ratex-tests.el -l test/ratex-tty-tests.el -f ert-run-tests-batch-and-exit`) and a Neomacs pseudoterminal smoke test (`python3 test/ratex-tty-smoke.py`, requiring Neomacs, `rsvg-convert`, and the local release backend)
 - `docs/`: this file and the development plan
 
 ## Backend binary
@@ -47,9 +48,9 @@ cargo build --release --manifest-path backend/Cargo.toml
 `M-x ratex-build-backend` runs the same command
 (`ratex-backend-build-command`).
 
-## Rendering schedule
+## GUI rendering schedule
 
-Rendering is driven by window visibility, not by a whole-buffer sweep:
+GUI rendering is driven by window visibility, not by a whole-buffer sweep:
 
 - `post-command-hook` compares `point`, `window-start` and
   `buffer-chars-modified-tick`; any change schedules the render job.
@@ -69,7 +70,29 @@ Rendering is driven by window visibility, not by a whole-buffer sweep:
 Backend requests are deduplicated per render cache key: identical formulas share
 one request and all waiters are displayed when the response arrives. Cache
 entries are bounded by `ratex-render-cache-size` (LRU; default 256) together with
-their images.
+their native GUI images.
+
+## Terminal previews
+
+Each eligible TTY window keeps its own visible preview set. Moving point with
+an unchanged viewport updates only the formula being entered or left. The
+scheduler requests SVG through the shared client and shares identical raster
+jobs across windows. It runs at most four `rsvg-convert` processes and keeps
+an LRU cache of up to 256 PNGs (8 MiB), so revisiting a formula does not need
+another process. The scheduler checks whether a window still wants the formula
+before placing an asynchronous result.
+By default, the rasterizer uses a multiline display string if an inline
+formula would be too small in one row. The compact style always uses one
+row without inserting line breaks; only the terminal's normal wrapping
+applies. The experimental baseline style walks screen rows through the
+last tall formula on each visible source line. It keeps formulas indivisible
+and uses window-local overlays at row boundaries to reserve rows above and
+below. The text itself remains in the buffer.
+Window-scoped overlays supply composed Kitty placeholder cells, so images
+move with redisplay instead of using fixed screen coordinates.
+When a preview leaves the viewport, is edited, or loses its window, RaTeX
+removes that overlay and deletes only its own image ID. The display path
+never modifies the buffer text or tries to enable native images in a TTY.
 
 ## Fragment detection
 

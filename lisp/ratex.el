@@ -14,6 +14,7 @@
 (require 'ratex-core)
 (require 'ratex-overlays)
 (require 'ratex-render)
+(require 'ratex-tty)
 
 ;;;###autoload
 (define-minor-mode ratex-mode
@@ -26,12 +27,21 @@
         (add-hook 'window-scroll-functions #'ratex--on-window-scroll nil t)
         (add-hook 'window-buffer-change-functions
                   #'ratex--handle-window-buffer-change nil t)
+        (add-hook 'after-change-functions #'ratex-tty--changed nil t)
+        (add-hook 'change-major-mode-hook #'ratex-tty--forget-buffer nil t)
+        (add-hook 'kill-buffer-hook #'ratex-tty--forget-buffer nil t)
+        (dolist (window (get-buffer-window-list (current-buffer) 'never t))
+          (ratex-tty--schedule window))
         (ratex-start-backend)
         (ratex-initialize-previews))
     (remove-hook 'post-command-hook #'ratex-handle-post-command t)
     (remove-hook 'window-scroll-functions #'ratex--on-window-scroll t)
     (remove-hook 'window-buffer-change-functions
                  #'ratex--handle-window-buffer-change t)
+    (remove-hook 'after-change-functions #'ratex-tty--changed t)
+    (remove-hook 'change-major-mode-hook #'ratex-tty--forget-buffer t)
+    (remove-hook 'kill-buffer-hook #'ratex-tty--forget-buffer t)
+    (ratex-tty--forget-buffer)
     (ratex--hide-edit-preview)
     (ratex-clear-overlays)
     (ratex-reset-buffer-state)))

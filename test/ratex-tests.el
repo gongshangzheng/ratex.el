@@ -330,7 +330,9 @@
             (setq-local ratex-mode t))
           (with-current-buffer buf-b
             (setq-local ratex-mode t))
-          (cl-letf (((symbol-function 'ratex-refresh-previews)
+          (cl-letf (((symbol-function 'get-buffer-window-list)
+                     (lambda (&rest _) (list (selected-window))))
+                    ((symbol-function 'ratex-refresh-previews)
                      (lambda (&optional include-active)
                        (push (list (current-buffer) include-active) refreshed))))
             (ratex--run-theme-refresh buf-a 'all)
@@ -352,7 +354,9 @@
             (setq-local ratex-mode t))
           (with-current-buffer buf-b
             (setq-local ratex-mode t))
-          (cl-letf (((symbol-function 'ratex-refresh-previews)
+          (cl-letf (((symbol-function 'get-buffer-window-list)
+                     (lambda (&rest _) (list (selected-window))))
+                    ((symbol-function 'ratex-refresh-previews)
                      (lambda (&optional include-active)
                        (push (list (current-buffer) include-active) refreshed))))
             (ratex--run-theme-refresh buf-b 'current)

@@ -7,6 +7,8 @@
 (require 'ratex-core)
 (require 'ratex-math-detect)
 (require 'ratex-overlays)
+
+(declare-function ratex-tty--schedule "ratex-tty" (window &optional force))
 ;; posframe is optional; load it dynamically when enabled.
 
 (defvar ratex-mode)
@@ -162,13 +164,33 @@ Set this to nil to send formulas to the renderer verbatim."
   (setq-local ratex--refresh-generation 0)
   (setq-local ratex--buffer-render-generation 0))
 
+(defun ratex--gui-window-p (window)
+  "Return non-nil if WINDOW can use RaTeX's native image path."
+  (and (window-live-p window)
+       (or noninteractive (display-graphic-p (window-frame window)))))
+
+(defun ratex--gui-window-for-buffer-p (window)
+  "Whether WINDOW can display a native preview for the current buffer."
+  (and (ratex--gui-window-p window)
+       (or noninteractive (eq (window-buffer window) (current-buffer)))))
+
+(defun ratex--call-in-gui-window (window function)
+  "Call FUNCTION in WINDOW if it is still a GUI window for this buffer."
+  (when (ratex--gui-window-for-buffer-p window)
+    (if (or noninteractive (eq window (selected-window)))
+        (funcall function)
+      (with-selected-window window (funcall function)))))
+
 (defun ratex-refresh-previews (&optional include-active)
   "Render the formulas visible in the selected window.
-
-With INCLUDE-ACTIVE non-nil, also render the formula at point.  Formulas
-outside the visible window are left alone; use `ratex-render-buffer' to
-render the whole buffer."
+On GUI frames, INCLUDE-ACTIVE also renders the formula at point."
   (interactive)
+  (if (ratex--gui-window-p (selected-window))
+      (ratex--refresh-gui-previews include-active)
+    (ratex-tty--schedule (selected-window) t)))
+
+(defun ratex--refresh-gui-previews (include-active)
+  "Render visible GUI formulas, including those at point if INCLUDE-ACTIVE."
   (ratex--cancel-refresh-timers)
   (ratex--prune-invalid-overlays)
   (let* ((window (selected-window))
@@ -190,10 +212,13 @@ render the whole buffer."
     (ratex-remove-overlay (ratex--fragment-key ratex--active-fragment))))
 
 (defun ratex-handle-post-command ()
-  "Sync the edit preview and schedule rendering after a command.
+  "Sync the edit preview and schedule rendering after a command."
+  (if (ratex--gui-window-p (selected-window))
+      (ratex--gui-post-command)
+    (ratex-tty--schedule (selected-window))))
 
-Only commands that actually changed point, the window start or the buffer
-text do any work, so repeated commands stay free."
+(defun ratex--gui-post-command ()
+  "Sync GUI previews if point, window start or buffer text has changed."
   (when ratex-mode
     (let ((tick (buffer-chars-modified-tick))
           (start (window-start))
@@ -230,7 +255,13 @@ text do any work, so repeated commands stay free."
   (when (buffer-live-p buffer)
     (with-current-buffer buffer
       (when (bound-and-true-p ratex-mode)
-        (ratex-refresh-previews t)))))
+        (let* ((windows (get-buffer-window-list buffer 'never t))
+               (gui (seq-find #'ratex--gui-window-p windows)))
+          (when gui
+            (ratex--call-in-gui-window gui (lambda () (ratex-refresh-previews t))))
+          (dolist (window windows)
+            (unless (ratex--gui-window-p window)
+              (ratex-tty--schedule window t))))))))
 
 (defun ratex--run-theme-refresh (origin-buffer scope)
   "Refresh previews after a theme change from ORIGIN-BUFFER using SCOPE."
@@ -287,12 +318,19 @@ the formula text is unchanged."
 
 `window-end' is not valid here, so this only signals the scheduler; the
 range is computed once the idle job runs."
-  (ratex--schedule-visible-render window))
+  (if (ratex--gui-window-p window)
+      (ratex--schedule-visible-render window)
+    (ratex-tty--schedule window)))
 
 (defun ratex--handle-window-buffer-change (window)
-  "Hide the edit preview when this buffer stops being shown in WINDOW."
-  (unless (eq (window-buffer window) (current-buffer))
-    (ratex--hide-edit-preview)))
+  "Refresh this buffer on entry to WINDOW and hide its edit preview on exit."
+  (when (ratex--gui-window-p window)
+    (if (eq (window-buffer window) (current-buffer))
+        (progn
+          ;; Replies from before the switch may have populated only the cache.
+          (setq ratex--last-rendered-range nil)
+          (ratex--schedule-visible-render window))
+      (ratex--hide-edit-preview))))
 
 (defun ratex--schedule-visible-render (&optional window)
   "Schedule one visible-region render pass for WINDOW.
@@ -318,45 +356,51 @@ visible range and the buffer text are unchanged since the last pass it
 does nothing."
   (setq ratex--refresh-timer nil)
   (when ratex-mode
-    (let* ((window (or ratex--pending-window (selected-window)))
-           (range (ratex--window-range window)))
+    (let ((window (or ratex--pending-window (selected-window))))
       (setq ratex--pending-window nil)
-      (unless (equal range ratex--last-rendered-range)
-        (setq ratex--last-rendered-range range)
-        (let* ((active (ratex--active-fragment-at-point))
-               (targets (cl-remove-if
-                         (lambda (fragment)
-                           (or (and active (ratex--context-equal-p fragment active))
-                               (ratex--fragment-rendered-p fragment)))
-                         (ratex--visible-fragments window))))
-          (ratex--start-visible-queue targets))))))
+      (ratex--call-in-gui-window
+       window
+       (lambda ()
+         (let ((range (ratex--window-range window)))
+           (unless (equal range ratex--last-rendered-range)
+             (setq ratex--last-rendered-range range)
+             (let* ((active (ratex--active-fragment-at-point))
+                    (targets (cl-remove-if
+                              (lambda (fragment)
+                                (or (and active (ratex--context-equal-p fragment active))
+                                    (ratex--fragment-rendered-p fragment)))
+                              (ratex--visible-fragments window))))
+               (ratex--start-visible-queue targets)))))))))
 
 (defun ratex--start-visible-queue (fragments)
   "Start rendering FRAGMENTS in bounded batches."
   (cl-incf ratex--refresh-generation)
   (setq ratex--visible-queue fragments)
-  (ratex--drain-visible-queue ratex--refresh-generation))
+  (ratex--drain-visible-queue ratex--refresh-generation (selected-window)))
 
-(defun ratex--drain-visible-queue (generation)
-  "Render one batch of the visible queue for GENERATION."
+(defun ratex--drain-visible-queue (generation window)
+  "Render one GUI batch for GENERATION in the originating WINDOW."
   (when (and ratex-mode
              (= generation ratex--refresh-generation)
              ratex--visible-queue)
-    (let ((batch (seq-take ratex--visible-queue ratex-visible-render-chunk)))
-      (setq ratex--visible-queue
-            (nthcdr ratex-visible-render-chunk ratex--visible-queue))
-      (dolist (fragment batch)
-        (ratex--ensure-fragment-preview fragment))
-      (when ratex--visible-queue
-        (setq ratex--refresh-continue-timer
-              (run-with-idle-timer
-               0.02 nil
-               (lambda (buffer)
-                 (when (buffer-live-p buffer)
-                   (with-current-buffer buffer
-                     (setq ratex--refresh-continue-timer nil)
-                     (ratex--drain-visible-queue generation))))
-               (current-buffer)))))))
+    (ratex--call-in-gui-window
+     window
+     (lambda ()
+       (let ((batch (seq-take ratex--visible-queue ratex-visible-render-chunk)))
+         (setq ratex--visible-queue
+               (nthcdr ratex-visible-render-chunk ratex--visible-queue))
+         (dolist (fragment batch)
+           (ratex--ensure-fragment-preview fragment))
+         (when ratex--visible-queue
+           (setq ratex--refresh-continue-timer
+                 (run-with-idle-timer
+                  0.02 nil
+                  (lambda (buffer)
+                    (when (buffer-live-p buffer)
+                      (with-current-buffer buffer
+                        (setq ratex--refresh-continue-timer nil)
+                        (ratex--drain-visible-queue generation window))))
+                  (current-buffer)))))))))
 
 (defun ratex--prune-invalid-overlays ()
   "Delete overlays whose source text no longer matches."
@@ -381,10 +425,12 @@ does nothing."
   (cl-incf ratex--refresh-generation))
 
 (defun ratex-render-buffer ()
-  "Render every formula in the current buffer in the background."
+  "Render every formula in the current buffer in the background on a GUI frame."
   (interactive)
   (unless ratex-mode
     (user-error "RaTeX mode is not enabled in this buffer"))
+  (unless (ratex--gui-window-p (selected-window))
+    (user-error "RaTeX terminal previews only render the visible window"))
   (ratex-cancel-render-buffer t)
   (setq ratex--buffer-render-queue (ratex-fragments-in-buffer))
   (setq ratex--buffer-render-tick (buffer-chars-modified-tick))
@@ -394,32 +440,36 @@ does nothing."
     (if (zerop count)
         (message "RaTeX: no formulas in this buffer")
       (message "RaTeX: rendering %d formulas" count)
-      (ratex--drain-buffer-render generation))))
+      (ratex--drain-buffer-render generation (selected-window)))))
 
-(defun ratex--drain-buffer-render (generation)
-  "Render one batch of the whole-buffer queue for GENERATION."
+(defun ratex--drain-buffer-render (generation window)
+  "Render one batch of the whole-buffer queue for GENERATION in WINDOW."
   (when (and ratex-mode
              (= generation ratex--buffer-render-generation)
              ratex--buffer-render-queue)
-    (let ((active (ratex--active-fragment-at-point))
-          (batch (seq-take ratex--buffer-render-queue
-                           ratex-visible-render-chunk)))
-      (setq ratex--buffer-render-queue
-            (nthcdr ratex-visible-render-chunk ratex--buffer-render-queue))
-      (dolist (fragment batch)
-        (unless (and active (ratex--context-equal-p fragment active))
-          (ratex--ensure-fragment-preview fragment)))
-      (if ratex--buffer-render-queue
-          (setq ratex--buffer-render-timer
-                (run-with-idle-timer
-                 0.02 nil
-                 (lambda (buffer)
-                   (when (buffer-live-p buffer)
-                     (with-current-buffer buffer
-                       (setq ratex--buffer-render-timer nil)
-                       (ratex--drain-buffer-render generation))))
-                 (current-buffer)))
-        (message "RaTeX: finished rendering buffer")))))
+    (if (not (ratex--gui-window-for-buffer-p window))
+        (ratex-cancel-render-buffer t)
+      (ratex--call-in-gui-window
+       window
+       (lambda ()
+         (let ((active (ratex--active-fragment-at-point))
+               (batch (seq-take ratex--buffer-render-queue ratex-visible-render-chunk)))
+           (setq ratex--buffer-render-queue
+                 (nthcdr ratex-visible-render-chunk ratex--buffer-render-queue))
+           (dolist (fragment batch)
+             (unless (and active (ratex--context-equal-p fragment active))
+               (ratex--ensure-fragment-preview fragment)))
+           (if ratex--buffer-render-queue
+               (setq ratex--buffer-render-timer
+                     (run-with-idle-timer
+                      0.02 nil
+                      (lambda (buffer)
+                        (when (buffer-live-p buffer)
+                          (with-current-buffer buffer
+                            (setq ratex--buffer-render-timer nil)
+                            (ratex--drain-buffer-render generation window))))
+                      (current-buffer)))
+             (message "RaTeX: finished rendering buffer"))))))))
 
 (defun ratex-cancel-render-buffer (&optional quiet)
   "Cancel a background `ratex-render-buffer' run."
@@ -557,8 +607,8 @@ does nothing."
           (plist-get fragment :end)
           (plist-get fragment :content)))
 
-(defun ratex--cache-key (fragment)
-  "Return render cache key for FRAGMENT.
+(defun ratex--cache-key (fragment &optional frame)
+  "Return render cache key for FRAGMENT on FRAME.
 
 The key follows the text the renderer receives (see
 `ratex--render-latex'), so editing only a stripped command reuses the
@@ -566,7 +616,7 @@ existing rendering."
   (list (ratex--render-latex fragment)
         ratex-font-size
         ratex-svg-padding
-        (ratex--effective-render-color)
+        (ratex--effective-render-color frame)
         (ratex--normalized-font-dir)))
 
 (defun ratex--normalize-color-value (value)
@@ -576,17 +626,17 @@ existing rendering."
       (unless (string-empty-p trimmed)
         trimmed))))
 
-(defun ratex--background-mode ()
-  "Return the current frame background mode."
-  (if (eq (frame-parameter nil 'background-mode) 'dark)
+(defun ratex--background-mode (&optional frame)
+  "Return the background mode of FRAME, defaulting to the selected frame."
+  (if (eq (frame-parameter frame 'background-mode) 'dark)
       'dark
     'light))
 
-(defun ratex--effective-render-color ()
-  "Return the effective render color string, or nil."
+(defun ratex--effective-render-color (&optional frame)
+  "Return the effective render color string on FRAME, or nil."
   (or (ratex--normalize-color-value ratex-render-color)
       (ratex--normalize-color-value
-       (if (eq (ratex--background-mode) 'dark)
+       (if (eq (ratex--background-mode frame) 'dark)
            ratex-dark-render-color
          ratex-light-render-color))))
 
@@ -614,15 +664,6 @@ existing rendering."
   (unless (hash-table-p ratex--inflight-waiters)
     (setq-local ratex--inflight-waiters (make-hash-table :test #'equal)))
   ratex--inflight-waiters)
-
-(defun ratex--enqueue-waiter (cache-key fragment-key fragment)
-  "Track FRAGMENT for CACHE-KEY while backend render is in flight."
-  (let* ((table (ratex--inflight-waiters-table))
-         (waiters (gethash cache-key table)))
-    (unless (assoc fragment-key waiters)
-      (puthash cache-key
-               (cons (cons fragment-key fragment) waiters)
-               table))))
 
 (defun ratex--fragment-valid-p (fragment)
   "Return non-nil when FRAGMENT still matches the buffer text.
@@ -652,13 +693,13 @@ content itself is never modified, so buffer text and export stay intact."
       (setq latex (replace-regexp-in-string pattern "" latex)))
     (string-trim latex)))
 
-(defun ratex--render-payload (fragment)
-  "Build the render request payload for FRAGMENT."
+(defun ratex--render-payload (fragment &optional frame)
+  "Build the render request payload for FRAGMENT on FRAME."
   (let ((payload `((type . "render")
                    (latex . ,(ratex--render-latex fragment))
                    (font_size . ,ratex-font-size)
                    (padding . ,ratex-svg-padding)
-                   (color . ,(ratex--effective-render-color))
+                   (color . ,(ratex--effective-render-color frame))
                    (embed_glyphs . t))))
     (when ratex-font-dir
       (nconc payload `((font_dir . ,(expand-file-name ratex-font-dir)))))
@@ -685,9 +726,7 @@ content itself is never modified, so buffer text and export stay intact."
     (let ((evicted (car (last ratex--cache-order))))
       (setq ratex--cache-order (nbutlast ratex--cache-order))
       (remhash evicted (ratex--render-cache-table))
-      (remhash evicted (ratex--image-cache-table))
-      (let ((waiters (ratex--inflight-waiters-table)))
-        (remhash evicted waiters)))))
+      (remhash evicted (ratex--image-cache-table)))))
 
 (defun ratex--cache-touch (cache-key)
   "Mark CACHE-KEY as the most recently used entry."
@@ -719,35 +758,54 @@ content itself is never modified, so buffer text and export stay intact."
       (ratex--ensure-fragment-render fragment))))
 
 (defun ratex--ensure-fragment-render (fragment)
-  "Display or request the rendering of FRAGMENT."
-  (let* ((cache-key (ratex--cache-key fragment))
+  "Display or request the GUI rendering of FRAGMENT."
+  (let ((window (selected-window))
+        (key (ratex--fragment-key fragment)))
+    (if (not (ratex--fragment-valid-p fragment))
+        (ratex-remove-overlay key)
+      (ratex--call-in-gui-window
+       window
+       (lambda ()
+         (let* ((frame (window-frame window))
+                (cache-key (ratex--cache-key fragment frame)))
+           (ratex--request-fragment-response
+            fragment frame (cons window key)
+            (lambda (response)
+              (ratex--call-in-gui-window
+               window
+               (lambda ()
+                 (when (equal cache-key (ratex--cache-key fragment frame))
+                   (ratex--display-if-visible key fragment response))))))))))))
+
+(defun ratex--request-fragment-response (fragment frame waiter-id callback)
+  "Send FRAGMENT's SVG response for FRAME to CALLBACK in the current buffer.
+WAITER-ID replaces older interest from the same display consumer."
+  (let* ((cache-key (ratex--cache-key fragment frame))
          (cached (gethash cache-key (ratex--render-cache-table)))
-         (inflight (gethash cache-key (ratex--inflight-table))))
-    (cond
-     ((not (ratex--fragment-valid-p fragment))
-      (ratex-remove-overlay (ratex--fragment-key fragment)))
-     (cached
-      (ratex--cache-touch cache-key)
-      (ratex--show-fragment fragment cached))
-     (inflight
-      (ratex--enqueue-waiter cache-key (ratex--fragment-key fragment) fragment))
-     (t
-      (ratex--enqueue-waiter cache-key (ratex--fragment-key fragment) fragment)
-      (puthash cache-key t (ratex--inflight-table))
-      (ratex-request
-       (ratex--render-payload fragment)
-       (lambda (response)
-         (remhash cache-key (ratex--inflight-table))
-         (let ((waiters (gethash cache-key (ratex--inflight-waiters-table))))
-           (remhash cache-key (ratex--inflight-waiters-table))
-           (when (ratex--response-ok-p response)
-             (ratex--cache-store cache-key response))
-           (when ratex-mode
-             (dolist (entry waiters)
-               (ratex--display-if-visible
-                (car entry)
-                (cdr entry)
-                response))))))))))
+         (inflight (ratex--inflight-table))
+         (waiters (ratex--inflight-waiters-table)))
+    (if cached
+        (progn
+          (ratex--cache-touch cache-key)
+          (funcall callback cached))
+      (let ((callbacks (gethash cache-key waiters)))
+        (setf (alist-get waiter-id callbacks nil nil #'equal) callback)
+        (puthash cache-key callbacks waiters))
+      (unless (gethash cache-key inflight)
+        (puthash cache-key t inflight)
+        (ratex-request
+         (ratex--render-payload fragment frame)
+         (lambda (response)
+           ;; A reply from a previous activation cannot update a new one.
+           (when (eq inflight ratex--inflight-requests)
+             (let ((callbacks (gethash cache-key waiters)))
+               (remhash cache-key inflight)
+               (remhash cache-key waiters)
+               (when (ratex--response-ok-p response)
+                 (ratex--cache-store cache-key response))
+               (when ratex-mode
+                 (dolist (entry callbacks)
+                   (funcall (cdr entry) response)))))))))))
 
 (defun ratex--display-if-visible (_fragment-key fragment response)
   "Display RESPONSE for FRAGMENT when it is still current."
@@ -954,6 +1012,8 @@ preview surface, and removing the overlay."
 (defun ratex-toggle-preview-at-point ()
   "Toggle the RaTeX edit preview for the formula at point."
   (interactive)
+  (unless (ratex--gui-window-p (selected-window))
+    (user-error "RaTeX edit preview requires a graphical frame"))
   (unless (ratex--preview-style)
     (user-error "Set `ratex-edit-preview' to `posframe' or `minibuffer' first"))
   (setq ratex--preview-enabled (not ratex--preview-enabled))
