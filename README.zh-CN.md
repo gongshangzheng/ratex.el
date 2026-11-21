@@ -91,9 +91,11 @@ Org 文件里可以用关键字覆盖全局设置：
 
 ## 终端预览（实验性）
 
-在 Ghostty 中用 `emacs -nw` 或 `neomacs -nw` 预览独立的 `\[...\]` 公式块
-和 `\(...\)` 行内公式，需启用真彩色和 UTF-8，并安装 `rsvg-convert`（macOS：`brew install librsvg`）。开启
-`ratex-mode` 前设置：
+**终端预览是实验性功能，默认关闭**（`ratex-tty-preview` 为 `nil`）。开启它不会影响 GUI 预览。
+
+在 Ghostty 中用 `neomacs -nw` 或 `emacs -nw` 预览独立的 `\[...\]` 公式块
+和 `\(...\)` 行内公式，需要真彩色、UTF-8 和 `rsvg-convert`（macOS：`brew install librsvg`）。
+在开启 `ratex-mode` 或 `global-ratex-mode` 之前，将以下代码加入 Emacs 配置：
 
 ```elisp
 (setq ratex-tty-preview t)
@@ -104,9 +106,9 @@ Org 文件里可以用关键字覆盖全局设置：
 会变小。`neomacs -nw` 下也可设为 `baseline`，让多行高的图片与前后文字共用基线行。
 长段落可以继续折行；公式本身无法可靠对齐时才用 `readable` 排版。独立公式块不受影响。
 终端暂不支持 minibuffer/posframe 图片预览、
-tmux 或 screen。同一个 buffer 同时出现在 GUI 和终端窗口时，终端保留源码；
-GUI 照常显示原生 SVG，不受该选项影响。若图片比例或大小不合适，可将
-`ratex-tty-cell-size` 从默认的 `(10 . 20)` 调整为终端字符格的大致像素宽高。
+tmux 或 screen。不支持的终端，或与 GUI 窗口共用同一 buffer 的终端窗口，仍显示 LaTeX 源码。
+若图片比例或大小不合适，可将 `ratex-tty-cell-size` 从默认的 `(10 . 20)` 调整为终端字符格的
+大致像素宽高。要关闭终端预览，将 `ratex-tty-preview` 设回 `nil`。
 
 ## 命令一览
 
