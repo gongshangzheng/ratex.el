@@ -96,27 +96,31 @@ them.
 
 ## Terminal preview (experimental)
 
+**Terminal previews are experimental and disabled by default**
+(`ratex-tty-preview` is `nil`). Enabling them does not change GUI previews.
+
 To preview standalone `\[...\]` blocks and `\(...\)` inline formulas in
-`emacs -nw` or `neomacs -nw`, use Ghostty with true colour and UTF-8, and
-install `rsvg-convert` (macOS: `brew install librsvg`).
-Enable the backend before turning on `ratex-mode`:
+`neomacs -nw` or `emacs -nw`, use Ghostty with true colour and UTF-8, and
+install `rsvg-convert` (macOS: `brew install librsvg`). Add this to your Emacs
+configuration before enabling `ratex-mode` (or `global-ratex-mode`):
 
 ```elisp
 (setq ratex-tty-preview t)
 ```
 
-Moving point into a formula shows its source. With the default
-`ratex-tty-inline-style` of `readable`, tall or wide formulas can use multiple
-rows at their original position. Set it to `compact` to keep inline formulas
-to one row, even if that makes large matrices small. Standalone display math
-is unaffected. Try `baseline` in `neomacs -nw` to align a tall image with the
-prose on its baseline row. A long paragraph can continue on later rows. If
-a formula cannot be aligned safely, it uses the `readable` layout. Graphical edit previews
-(minibuffer/posframe) and tmux/screen are not supported in this mode.
-An unsupported terminal, or a buffer also displayed in a GUI frame, keeps the
-TTY source visible. GUI frames keep their native SVG previews regardless of
-this setting. If sizing looks off, adjust `ratex-tty-cell-size` from the default
-`(10 . 20)` to approximate your terminal cell width and height in pixels.
+Moving point into a formula shows its source. The default
+`ratex-tty-inline-style` (`readable`) lets tall or wide formulas occupy
+multiple rows at their original position. Set it to `compact` to fit inline
+formulas into one row, at the cost of shrinking large matrices. In
+`neomacs -nw`, try `baseline` to align a tall image with the surrounding
+prose. If it cannot be aligned safely, RaTeX uses the `readable` layout.
+These styles do not affect standalone display math.
+
+Minibuffer and posframe previews, tmux, and screen are not supported in this
+mode. Unsupported terminals, or buffers also displayed in a GUI frame, show
+LaTeX source in the terminal. If sizing looks off, adjust `ratex-tty-cell-size`
+from the default `(10 . 20)` to approximate your terminal cell width and height
+in pixels. To disable terminal previews again, set `ratex-tty-preview` to `nil`.
 
 ## Commands
 
