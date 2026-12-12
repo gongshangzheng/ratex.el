@@ -163,9 +163,10 @@ precede point."
   "Return non-nil when POS is in a code-like context."
   (save-excursion
     (goto-char pos)
-    (or (nth 3 (syntax-ppss))
-        (nth 4 (syntax-ppss))
-        (ratex--mode-code-context-p))))
+    (let ((state (syntax-ppss)))
+      (or (nth 3 state)
+          (nth 4 state)
+          (ratex--mode-code-context-p)))))
 
 (defun ratex--mode-code-context-p ()
   "Return non-nil when point is in a mode-specific code block."

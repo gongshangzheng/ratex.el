@@ -66,6 +66,16 @@ of an unchanged formula cheap."
       (puthash key overlay table)
       overlay)))
 
+(defun ratex-overlay-list ()
+  "Return the overlays currently shown in the current buffer."
+  (let (overlays)
+    (when (hash-table-p ratex--overlays)
+      (maphash (lambda (_key overlay)
+                 (when (overlayp overlay)
+                   (push overlay overlays)))
+               ratex--overlays))
+    overlays))
+
 (defun ratex-overlay-keys ()
   "Return overlay keys currently shown in the current buffer."
   (let (keys)

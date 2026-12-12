@@ -17,8 +17,6 @@
 (require 'json)
 (require 'subr-x)
 
-(require 'url)
-
 (defcustom ratex-backend-binary
   (concat "backend/target/release/ratex-editor-backend"
           (if (eq system-type 'windows-nt) ".exe" ""))
@@ -170,6 +168,7 @@ it waiting forever."
 
 (defun ratex--download-backend-async ()
   "Start an asynchronous download of the backend binary."
+  (require 'url)
   (let* ((binary (ratex--backend-binary-path))
          (directory (file-name-directory binary))
          (url (ratex--backend-download-url)))

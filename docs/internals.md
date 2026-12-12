@@ -53,7 +53,9 @@ cargo build --release --manifest-path backend/Cargo.toml
 GUI rendering is driven by window visibility, not by a whole-buffer sweep:
 
 - `post-command-hook` compares `point`, `window-start` and
-  `buffer-chars-modified-tick`; any change schedules the render job.
+  `buffer-chars-modified-tick`. A moved window start schedules the job at once;
+  a changed tick with an unchanged start (typing) schedules it after
+  `ratex-visible-render-delay` (0.2 s); a moved point alone schedules nothing.
 - `window-scroll-functions` schedules the same job for programmatic scrolling
   (timers, `follow-mode`, restoring a saved window start). It cannot compute the
   visible range there — `window-end` is not valid inside that hook.
@@ -61,9 +63,13 @@ GUI rendering is driven by window visibility, not by a whole-buffer sweep:
   the visible range and the buffer tick are unchanged. It renders at most
   `ratex-visible-render-chunk` formulas per idle turn and continues in later
   idle turns.
-- Formulas are considered already rendered when the overlay still covers the
-  same range, still carries the current text scale and the current render cache
-  key (font size, padding, colour, font directory). Otherwise they are rebuilt.
+- Formulas are considered already rendered when an overlay carries the current
+  text scale and the current render cache key (font size, padding, colour, font
+  directory). Buffer positions are not part of that identity: an edit earlier in
+  the line moves every later formula without changing it, so the existing
+  overlay is moved to the new range and re-keyed instead of being requested and
+  replaced. Pruning compares the overlay's current bounds with the text it was
+  rendered from for the same reason.
 - `M-x ratex-render-buffer` runs the same pipeline over the whole buffer in
   chunks; it is cancelled by any edit or by `ratex-cancel-render-buffer`.
 
@@ -115,6 +121,7 @@ is not sent to the backend at all.
 ## Other internal knobs
 
 - `ratex-visible-render-chunk`: formulas rendered per idle turn (default 12)
+- `ratex-visible-render-delay`: idle debounce for typing (default 0.2 s)
 - `ratex-render-cache-size`: LRU size for rendered responses and images (default 256)
 - `ratex-posframe-poshandler`: placement function for the posframe preview
 - `ratex-theme-change-refresh-scope`: `all` / `current` / `nil`
