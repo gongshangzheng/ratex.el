@@ -64,6 +64,9 @@ asserts that."
 (defvar ratex--pending (make-hash-table :test #'eql))
 (defvar ratex--next-id 0)
 (defvar ratex--read-buffer "")
+(defvar ratex-timing-enabled (and (getenv "RATEX_TIMING") t)
+  "Non-nil when backend and batch timings are reported to the echo area.
+Silent unless the `RATEX_TIMING' environment variable is set.")
 (defvar ratex--startup-warned nil)
 (defvar ratex--startup-callbacks nil)
 (defvar ratex--download-in-progress nil)
@@ -286,6 +289,35 @@ instead of downloading a pre-built binary."
   "Ping the backend and invoke CALLBACK with the response."
   (ratex-request '((type . "ping")) callback))
 
+(defun ratex-request-batch (payloads callback)
+  "Send PAYLOADS to the backend as one `render_batch' request.
+
+Each payload is a render request without an id; ids are assigned here.  The
+backend answers one line for the whole batch, and every item of that answer
+repeats the id it was sent with, so CALLBACK receives (RESULTS . IDS): RESULTS
+holds the per-item responses and IDS the ids in payload order."
+  (let* ((ids (mapcar (lambda (_payload) (cl-incf ratex--next-id)) payloads))
+         (batch-id (cl-incf ratex--next-id))
+         (origin-buffer (current-buffer))
+         (items (vconcat
+                 (cl-mapcar (lambda (id payload) (cons (cons 'id id) payload))
+                            ids payloads)))
+         (data (list (cons 'id batch-id)
+                     (cons 'type "render_batch")
+                     (cons 'items items))))
+    (puthash
+     batch-id
+     (lambda (response)
+       (when (buffer-live-p origin-buffer)
+         (with-current-buffer origin-buffer
+           (funcall callback (cons (alist-get 'results response) ids)))))
+     ratex--pending)
+    (ratex-start-backend
+     (lambda (proc)
+       (when (process-live-p proc)
+         (process-send-string proc (concat (json-encode data) "\n")))))
+    batch-id))
+
 (defun ratex--process-filter (_proc chunk)
   "Process backend output CHUNK."
   (setq ratex--read-buffer (concat ratex--read-buffer chunk))
@@ -312,9 +344,13 @@ pending instead of dropping the response silently."
         (let* ((data (cdr parsed))
                (id (alist-get 'id data))
                (callback (gethash id ratex--pending)))
-          (when callback
+          (cond
+           ((alist-get 'timing data)
+            (when ratex-timing-enabled
+              (message "ratex-timing backend %s" (string-trim line))))
+           (callback
             (remhash id ratex--pending)
-            (funcall callback data)))
+            (funcall callback data))))
       (let ((reason (format "malformed backend response: %s"
                             (truncate-string-to-width line 120))))
         (display-warning 'ratex (format "RaTeX %s" reason) :error)

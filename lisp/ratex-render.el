@@ -474,8 +474,7 @@ does nothing."
        (let ((batch (seq-take ratex--visible-queue ratex-visible-render-chunk)))
          (setq ratex--visible-queue
                (nthcdr ratex-visible-render-chunk ratex--visible-queue))
-         (dolist (fragment batch)
-           (ratex--ensure-fragment-preview fragment))
+         (ratex--ensure-fragment-previews batch)
          (when ratex--visible-queue
            (setq ratex--refresh-continue-timer
                  (run-with-idle-timer
@@ -558,9 +557,11 @@ text and the overlay, which leaves the rendering valid."
                (batch (seq-take ratex--buffer-render-queue ratex-visible-render-chunk)))
            (setq ratex--buffer-render-queue
                  (nthcdr ratex-visible-render-chunk ratex--buffer-render-queue))
-           (dolist (fragment batch)
-             (unless (and active (ratex--context-equal-p fragment active))
-               (ratex--ensure-fragment-preview fragment)))
+           (ratex--ensure-fragment-previews
+            (cl-remove-if
+             (lambda (fragment)
+               (and active (ratex--context-equal-p fragment active)))
+             batch))
            (if ratex--buffer-render-queue
                (setq ratex--buffer-render-timer
                      (run-with-idle-timer
@@ -868,20 +869,76 @@ content itself is never modified, so buffer text and export stay intact."
       (ratex--call-in-gui-window
        window
        (lambda ()
-         (let* ((frame (window-frame window))
-                (cache-key (ratex--cache-key fragment frame)))
+         (let ((frame (window-frame window)))
            (ratex--request-fragment-response
             fragment frame (cons window key)
-            (lambda (response)
-              (ratex--call-in-gui-window
-               window
-               (lambda ()
-                 (when (equal cache-key (ratex--cache-key fragment frame))
-                   (ratex--display-if-visible key fragment response))))))))))))
+            (ratex--display-callback fragment window frame key))))))))
 
-(defun ratex--request-fragment-response (fragment frame waiter-id callback)
-  "Send FRAGMENT's SVG response for FRAME to CALLBACK in the current buffer.
-WAITER-ID replaces older interest from the same display consumer."
+(defun ratex--ensure-fragment-previews (fragments)
+  "Ensure every fragment in FRAGMENTS is displayed or requested.
+
+One `render_batch' request covers all fragments that still need a new
+response, so a drain of N formulas costs one JSON round trip.  Fragments that
+hit the cache or join a request already in flight add nothing to the batch."
+  (let* ((window (selected-window))
+         (inflight (ratex--inflight-table))
+         (waiters (ratex--inflight-waiters-table))
+         (sent (float-time))
+         (plans (ratex--fragment-request-plans fragments window)))
+    (when plans
+      (ratex-request-batch
+       (mapcar #'cdr plans)
+       (lambda (batch)
+         (when ratex-timing-enabled
+           (message "ratex-timing batch items=%d dispatch_ms=%.2f"
+                    (length plans) (* 1000 (- (float-time) sent))))
+         (ratex--settle-batch plans inflight waiters batch))))))
+
+(defun ratex--fragment-request-plans (fragments window)
+  "Return the (CACHE-KEY . PAYLOAD) list FRAGMENTS still need, registering waiters."
+  (let ((frame (window-frame window))
+        plans)
+    (dolist (fragment fragments)
+      (let ((key (ratex--fragment-key fragment)))
+        (cond
+         ((string-empty-p (ratex--render-latex fragment))
+          (ratex-remove-overlay key))
+         ((not (ratex--fragment-valid-p fragment))
+          (ratex-remove-overlay key))
+         (t
+          (when-let* ((plan (ratex--fragment-request-plan
+                            fragment frame (cons window key)
+                            (ratex--display-callback fragment window frame key))))
+            (push plan plans))))))
+    (nreverse plans)))
+
+(defun ratex--display-callback (fragment window frame key)
+  "Return the callback that displays FRAGMENT's response for KEY in WINDOW."
+  (let ((cache-key (ratex--cache-key fragment frame)))
+    (lambda (response)
+      (ratex--call-in-gui-window
+       window
+       (lambda ()
+         (when (equal cache-key (ratex--cache-key fragment frame))
+           (ratex--display-if-visible key fragment response)))))))
+
+(defun ratex--settle-batch (plans inflight waiters batch)
+  "Settle every plan in PLANS from BATCH, a (RESULTS . IDS) pair of a batch reply."
+  (let ((ids (cdr batch))
+        (results (car batch)))
+    (dolist (plan plans)
+      (let ((id (pop ids)))
+        (ratex--settle-fragment-request
+         (car plan) inflight waiters
+         (or (seq-find (lambda (result) (equal (alist-get 'id result) id)) results)
+             (list (cons 'ok :false)
+                   (cons 'error "backend returned no result for this item"))))))))
+
+(defun ratex--fragment-request-plan (fragment frame waiter-id callback)
+  "Register CALLBACK for FRAGMENT's response and return (CACHE-KEY . PAYLOAD).
+
+Returns nil when CALLBACK was served from the cache or joined a request that
+is already in flight; the caller then sends nothing for this fragment."
   (let* ((cache-key (ratex--cache-key fragment frame))
          (cached (gethash cache-key (ratex--render-cache-table)))
          (inflight (ratex--inflight-table))
@@ -889,25 +946,41 @@ WAITER-ID replaces older interest from the same display consumer."
     (if cached
         (progn
           (ratex--cache-touch cache-key)
-          (funcall callback cached))
+          (funcall callback cached)
+          nil)
       (let ((callbacks (gethash cache-key waiters)))
         (setf (alist-get waiter-id callbacks nil nil #'equal) callback)
         (puthash cache-key callbacks waiters))
       (unless (gethash cache-key inflight)
         (puthash cache-key t inflight)
-        (ratex-request
-         (ratex--render-payload fragment frame)
-         (lambda (response)
-           ;; A reply from a previous activation cannot update a new one.
-           (when (eq inflight ratex--inflight-requests)
-             (let ((callbacks (gethash cache-key waiters)))
-               (remhash cache-key inflight)
-               (remhash cache-key waiters)
-               (when (ratex--response-ok-p response)
-                 (ratex--cache-store cache-key response))
-               (when ratex-mode
-                 (dolist (entry callbacks)
-                   (funcall (cdr entry) response)))))))))))
+        (cons cache-key (ratex--render-payload fragment frame))))))
+
+(defun ratex--request-fragment-response (fragment frame waiter-id callback)
+  "Send FRAGMENT's SVG response for FRAME to CALLBACK in the current buffer.
+WAITER-ID replaces older interest from the same display consumer."
+  (when-let* ((plan (ratex--fragment-request-plan
+                    fragment frame waiter-id callback)))
+    (let ((inflight (ratex--inflight-table))
+          (waiters (ratex--inflight-waiters-table)))
+      (ratex-request
+       (cdr plan)
+       (lambda (response)
+         (ratex--settle-fragment-request (car plan) inflight waiters response))))))
+
+(defun ratex--settle-fragment-request (cache-key inflight waiters response)
+  "Store RESPONSE for CACHE-KEY and display it for every waiter.
+
+INFLIGHT and WAITERS are the request tables the response was registered in;
+a reply from a previous activation cannot update a new one."
+  (when (eq inflight ratex--inflight-requests)
+    (let ((callbacks (gethash cache-key waiters)))
+      (remhash cache-key inflight)
+      (remhash cache-key waiters)
+      (when (ratex--response-ok-p response)
+        (ratex--cache-store cache-key response))
+      (when ratex-mode
+        (dolist (entry callbacks)
+          (funcall (cdr entry) response))))))
 
 (defun ratex--display-if-visible (_fragment-key fragment response)
   "Display RESPONSE for FRAGMENT when it is still current."

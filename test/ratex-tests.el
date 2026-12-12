@@ -414,9 +414,10 @@
     (setq-local ratex-mode t)
     (ratex-reset-buffer-state)
     (let (rendered)
-      (cl-letf (((symbol-function 'ratex--ensure-fragment-preview)
-                 (lambda (fragment)
-                   (push (plist-get fragment :content) rendered)))
+      (cl-letf (((symbol-function 'ratex--ensure-fragment-previews)
+ (lambda (fragments)
+   (dolist (fragment fragments)
+     (push (plist-get fragment :content) rendered))))
                 ((symbol-function 'ratex--prune-invalid-overlays)
                  (lambda () nil))
                 ((symbol-function 'ratex--visible-fragments)
@@ -431,9 +432,10 @@
     (setq-local ratex-mode t)
     (ratex-reset-buffer-state)
     (let (rendered)
-      (cl-letf (((symbol-function 'ratex--ensure-fragment-preview)
-                 (lambda (fragment)
-                   (push (plist-get fragment :content) rendered)))
+      (cl-letf (((symbol-function 'ratex--ensure-fragment-previews)
+ (lambda (fragments)
+   (dolist (fragment fragments)
+     (push (plist-get fragment :content) rendered))))
                 ((symbol-function 'ratex--prune-invalid-overlays)
                  (lambda () nil))
                 ((symbol-function 'ratex--visible-fragments)
@@ -449,9 +451,10 @@
     (let ((ratex-visible-render-chunk 2)
           rendered
           scheduled)
-      (cl-letf (((symbol-function 'ratex--ensure-fragment-preview)
-                 (lambda (fragment)
-                   (push (plist-get fragment :content) rendered)))
+      (cl-letf (((symbol-function 'ratex--ensure-fragment-previews)
+ (lambda (fragments)
+   (dolist (fragment fragments)
+     (push (plist-get fragment :content) rendered))))
                 ((symbol-function 'ratex--prune-invalid-overlays)
                  (lambda () nil))
                 ((symbol-function 'ratex--visible-fragments)
@@ -815,6 +818,20 @@
 ;;; Performance contract, visible-region rendering and cache lifecycle
 ;;; ---------------------------------------------------------------------------
 
+(defun ratex-test--item-response (id)
+  "Return a successful backend item response carrying ID."
+  (list (cons 'id id) (cons 'ok t) (cons 'svg "<svg/>") (cons 'baseline 1.0)
+        (cons 'height 2.0) (cons 'cached :false)))
+
+(defun ratex-test--batch-backend (count)
+  "Return a `ratex-request-batch' replacement that answers every item.
+COUNT is called with the number of payloads a batch carried."
+  (lambda (payloads callback)
+    (funcall count (length payloads))
+    (let ((ids (number-sequence 1 (length payloads))))
+      (funcall callback
+               (cons (mapcar #'ratex-test--item-response ids) ids)))))
+
 (defun ratex-test--make-math-buffer (count)
   "Create a buffer holding COUNT inline and COUNT display formulas."
   (let ((buffer (generate-new-buffer " *ratex-math*")))
@@ -961,6 +978,8 @@
                  (lambda (_window) range))
                 ((symbol-function 'ratex--visible-fragments)
                  (lambda (&optional _window) (ratex-fragments-in-buffer)))
+                ((symbol-function 'ratex-request-batch)
+                 (ratex-test--batch-backend (lambda (n) (cl-incf requests n))))
                 ((symbol-function 'ratex-request)
                  (lambda (&rest _args) (cl-incf requests) 1))
                 ((symbol-function 'run-with-idle-timer)
@@ -988,9 +1007,10 @@
                  (lambda (_window) range))
                 ((symbol-function 'ratex--visible-fragments)
                  (lambda (&optional _window) fragments))
-                ((symbol-function 'ratex--ensure-fragment-preview)
-                 (lambda (fragment)
-                   (push (plist-get fragment :content) requested)))
+                ((symbol-function 'ratex--ensure-fragment-previews)
+                 (lambda (fragments)
+                   (dolist (fragment fragments)
+                     (push (plist-get fragment :content) requested))))
                 ((symbol-function 'run-with-idle-timer)
                  (lambda (&rest _args) nil)))
         (ratex--render-visible)
@@ -1021,9 +1041,10 @@
     (let ((ratex-visible-render-chunk 2)
           rendered
           timers)
-      (cl-letf (((symbol-function 'ratex--ensure-fragment-preview)
-                 (lambda (fragment)
-                   (push (plist-get fragment :content) rendered)))
+      (cl-letf (((symbol-function 'ratex--ensure-fragment-previews)
+ (lambda (fragments)
+   (dolist (fragment fragments)
+     (push (plist-get fragment :content) rendered))))
                 ((symbol-function 'run-with-idle-timer)
                  (lambda (&rest _args)
                    (let ((timer (run-with-timer 100 nil #'ignore)))
@@ -1186,7 +1207,9 @@
     (let ((requests 0)
           (ratex-render-color "black")
           (range (list (point-min) (point-max) (buffer-chars-modified-tick))))
-      (cl-letf (((symbol-function 'ratex-request)
+      (cl-letf (((symbol-function 'ratex-request-batch)
+ (ratex-test--batch-backend (lambda (n) (cl-incf requests n))))
+((symbol-function 'ratex-request)
                  (lambda (_payload callback)
                    (cl-incf requests)
                    (funcall callback '((ok . t) (svg . "<svg/>")
@@ -1269,7 +1292,9 @@
     (ratex-reset-buffer-state)
     (let ((requests 0)
           (range (list (point-min) (point-max) (buffer-chars-modified-tick))))
-      (cl-letf (((symbol-function 'ratex-request)
+      (cl-letf (((symbol-function 'ratex-request-batch)
+ (ratex-test--batch-backend (lambda (n) (cl-incf requests n))))
+((symbol-function 'ratex-request)
                  (lambda (_payload callback)
                    (cl-incf requests)
                    (funcall callback '((ok . t) (svg . "<svg/>")
@@ -1307,6 +1332,7 @@
     (should (string-match-p literal shown))
     (should-not (string-match-p "M-x" shown))))
 
+;;; ---------------------------------------------------------------------------
 ;;; Rendering identity, scheduling cause, and batch dispatch
 ;;; ---------------------------------------------------------------------------
 
@@ -1334,17 +1360,22 @@
             (mapconcat #'identity (nthcdr 2 (split-string line "\t")) "\t"))
           dump))
 
-(defun ratex-test--latex-single-backend (count)
-  "Return a `ratex-request' replacement that echoes the LaTeX it renders.
-COUNT is called with 1 for every request."
-  (lambda (payload callback)
-    (funcall count 1)
-    (funcall callback (list (cons 'ok t)
-                            (cons 'svg (format "<svg>%s</svg>"
-                                               (alist-get 'latex payload)))
-                            (cons 'baseline 1.0) (cons 'height 2.0)
-                            (cons 'cached :false)))
-    1))
+(defun ratex-test--latex-batch-backend (count)
+  "Return a `ratex-request-batch' replacement that echoes the LaTeX it renders.
+COUNT is called with the number of payloads a batch carried."
+  (lambda (payloads callback)
+    (funcall count (length payloads))
+    (let ((ids (number-sequence 1 (length payloads))))
+      (funcall callback
+               (cons (cl-mapcar
+                      (lambda (id payload)
+                        (list (cons 'id id) (cons 'ok t)
+                              (cons 'svg (format "<svg>%s</svg>"
+                                                 (alist-get 'latex payload)))
+                              (cons 'baseline 1.0) (cons 'height 2.0)
+                              (cons 'cached :false)))
+                      ids payloads)
+                    ids)))))
 
 (defmacro ratex-test--with-visible-pass (&rest body)
   "Run BODY with the visible region covering the whole buffer and no timers."
@@ -1367,8 +1398,8 @@ COUNT is called with 1 for every request."
     (ratex-reset-buffer-state)
     (let ((requests 0))
       (ratex-test--with-visible-pass
-        (cl-letf (((symbol-function 'ratex-request)
-                   (ratex-test--latex-single-backend
+        (cl-letf (((symbol-function 'ratex-request-batch)
+                   (ratex-test--latex-batch-backend
                     (lambda (n) (cl-incf requests n))))
                   ((symbol-function 'create-image)
                    (lambda (data &rest _args) (list :image data))))
@@ -1429,8 +1460,8 @@ COUNT is called with 1 for every request."
     (ratex-reset-buffer-state)
     (let ((requests 0))
       (ratex-test--with-visible-pass
-        (cl-letf (((symbol-function 'ratex-request)
-                   (ratex-test--latex-single-backend
+        (cl-letf (((symbol-function 'ratex-request-batch)
+                   (ratex-test--latex-batch-backend
                     (lambda (n) (cl-incf requests n))))
                   ((symbol-function 'create-image)
                    (lambda (data &rest _args) (list :image data))))
@@ -1480,8 +1511,8 @@ COUNT is called with 1 for every request."
     (ratex-reset-buffer-state)
     (ratex-test--with-visible-pass
       (let ((requests 0))
-        (cl-letf (((symbol-function 'ratex-request)
-                   (ratex-test--latex-single-backend
+        (cl-letf (((symbol-function 'ratex-request-batch)
+                   (ratex-test--latex-batch-backend
                     (lambda (n) (cl-incf requests n))))
                   ((symbol-function 'create-image)
                    (lambda (data &rest _args) (list :image data))))
@@ -1549,6 +1580,136 @@ COUNT is called with 1 for every request."
               (ratex--gui-post-command)
               (should (equal delays (list 0 ratex-visible-render-delay))))))
       (kill-buffer buffer))))
+
+(ert-deftest ratex-drain-sends-one-batch-per-chunk ()
+  (with-temp-buffer
+    (insert "\\(a\\) \\(b\\) \\(c\\) \\(d\\) \\(e\\)")
+    (goto-char (point-min))
+    (setq-local ratex-mode t)
+    (ratex-reset-buffer-state)
+    (let ((ratex-visible-render-chunk 3)
+          (batch-sizes nil))
+      (ratex-test--with-visible-pass
+        (cl-letf (((symbol-function 'ratex-request-batch)
+                   (lambda (payloads callback)
+                     (push (length payloads) batch-sizes)
+                     (let ((ids (number-sequence 1 (length payloads))))
+                       (funcall callback
+                                (cons (mapcar #'ratex-test--item-response ids)
+                                      ids)))))
+                  ((symbol-function 'create-image)
+                   (lambda (data &rest _args) (list :image data))))
+          (ratex--render-visible)
+          (should (equal batch-sizes '(3)))
+          (should (= 2 (length ratex--visible-queue))))))))
+
+(ert-deftest ratex-drain-deduplicates-identical-formulas-in-one-batch ()
+  (with-temp-buffer
+    (insert "\\(A\\) xx \\(A\\)")
+    (goto-char (point-min))
+    (setq-local ratex-mode t)
+    (ratex-reset-buffer-state)
+    (let ((batch-sizes nil))
+      (ratex-test--with-visible-pass
+        (cl-letf (((symbol-function 'ratex-request-batch)
+                   (lambda (payloads callback)
+                     (push (length payloads) batch-sizes)
+                     (let ((ids (number-sequence 1 (length payloads))))
+                       (funcall callback
+                                (cons (mapcar #'ratex-test--item-response ids)
+                                      ids)))))
+                  ((symbol-function 'create-image)
+                   (lambda (data &rest _args) (list :image data))))
+          (ratex--render-visible)
+          (should (equal batch-sizes '(1)))
+          (should (= 2 (length (ratex-overlay-keys))))
+          (should (zerop (hash-table-count (ratex--inflight-table)))))))))
+
+(ert-deftest ratex-batch-settles-every-item-from-its-own-id ()
+  (with-temp-buffer
+    (insert "\\(a\\) \\(b\\) \\(c\\)")
+    (goto-char (point-min))
+    (setq-local ratex-mode t)
+    (ratex-reset-buffer-state)
+    (let ((displayed nil)
+          (callback nil))
+      (ratex-test--with-visible-pass
+        (cl-letf (((symbol-function 'ratex-request-batch)
+                   (lambda (payloads back)
+                     (setq callback back)
+                     (funcall back
+                              (cons (mapcar #'ratex-test--item-response
+                                            (number-sequence 1 (length payloads)))
+                                    (number-sequence 1 (length payloads))))))
+                  ((symbol-function 'ratex--display-if-visible)
+                   (lambda (key _fragment _response) (push key displayed)))
+                  ((symbol-function 'create-image)
+                   (lambda (data &rest _args) (list :image data))))
+          (ratex--render-visible)
+          (should (= 3 (length displayed)))
+          (should (zerop (hash-table-count (ratex--inflight-table)))))))))
+
+(ert-deftest ratex-batch-missing-result-does-not-stall-the-fragment ()
+  (with-temp-buffer
+    (insert "\\(a\\) \\(b\\)")
+    (goto-char (point-min))
+    (setq-local ratex-mode t)
+    (ratex-reset-buffer-state)
+    (let ((shown nil))
+      (ratex-test--with-visible-pass
+        (cl-letf (((symbol-function 'ratex-request-batch)
+                   (lambda (payloads callback)
+                     ;; answer only the first item
+                     (funcall callback
+                              (cons (list (ratex-test--item-response 1))
+                                    (number-sequence 1 (length payloads))))))
+                  ((symbol-function 'ratex--display-if-visible)
+                   (lambda (_key _fragment response) (push response shown)))
+                  ((symbol-function 'create-image)
+                   (lambda (data &rest _args) (list :image data))))
+          (ratex--render-visible)
+          (should (= 2 (length shown)))
+          (should (zerop (hash-table-count (ratex--inflight-table))))
+          (should (zerop (hash-table-count (ratex--inflight-waiters-table)))))))))
+
+(ert-deftest ratex-request-batch-encodes-one-line-with-per-item-ids ()
+  (let ((ratex--pending (make-hash-table :test #'eql))
+        (sent nil)
+        (received nil))
+    (cl-letf (((symbol-function 'ratex-start-backend)
+               (lambda (&optional callback)
+                 (when callback (funcall callback 'fake-process))
+                 'fake-process))
+              ((symbol-function 'process-live-p) (lambda (_proc) t))
+              ((symbol-function 'process-send-string)
+               (lambda (_proc data) (push data sent))))
+      (ratex-request-batch
+       '(((type . "render") (latex . "a"))
+         ((type . "render") (latex . "b")))
+       (lambda (batch) (setq received batch)))
+      (should (= 1 (length sent)))
+      (let* ((json-object-type 'alist)
+             (json-key-type 'symbol)
+             (json-array-type 'list)
+             (parsed (json-read-from-string (car sent)))
+             (items (alist-get 'items parsed))
+             (ids (mapcar (lambda (item) (alist-get 'id item)) items)))
+        (should (equal (alist-get 'type parsed) "render_batch"))
+        (should (equal (mapcar (lambda (item) (alist-get 'latex item)) items)
+                       '("a" "b")))
+        (should (= 2 (length (delete-dups (copy-sequence ids)))))
+        (ratex--dispatch-line
+         (json-encode (list (cons 'id (alist-get 'id parsed))
+                            (cons 'ok t)
+                            (cons 'results
+                                  (vector (list (cons 'id (nth 1 ids))
+                                                (cons 'ok :false)
+                                                (cons 'error "second"))
+                                          (list (cons 'id (nth 0 ids))
+                                                (cons 'ok t)
+                                                (cons 'svg "<svg/>")))))))
+        (should (equal (cdr received) ids))
+        (should (= 2 (length (car received))))))))
 
 (provide 'ratex-tests)
 

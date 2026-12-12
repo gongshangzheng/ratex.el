@@ -21,8 +21,27 @@ for what the package does and how to use it, see the [README](../README.md).
 ## Backend binary
 
 The backend is a single Rust binary that speaks JSONL over stdin/stdout: one
-request per line, one response per line, rendered synchronously, one formula at
-a time. `ratex.el` keeps one long-lived process and multiplexes requests by `id`.
+request per line, one response per line, multiplexed by `id`. `ratex.el` keeps
+one long-lived process.
+
+Two request kinds render formulas: `render` answers a single formula and
+`render_batch` takes an `items` array and answers an `results` array whose
+entries repeat the id they were sent with, so a failing formula only fails its
+own entry. The visible-region drain sends one `render_batch` per idle turn.
+
+Rendering runs on `min(4, available_parallelism()/2)` worker threads. Jobs are
+queued per worker by the reader thread, which keeps `ping` immediate, and every
+response line is written under one stdout lock. The parsed-response cache stays
+behind a single mutex: the critical section is a map lookup plus a response
+clone, while rendering is orders of magnitude longer, and per-worker caches
+would store the same formulas once per worker. A worker panic aborts the
+process (`panic = "abort"`), which fails every pending front-end request instead
+of leaving a batch answer incomplete.
+
+Setting `RATEX_TIMING` in the environment makes the backend emit
+`{"timing":true,...}` lines with render and total microseconds per request and
+per batch, and makes the front end report batch dispatch-to-response time.
+Without it nothing extra is emitted.
 
 Binary resolution order (`lisp/ratex-core.el`):
 
