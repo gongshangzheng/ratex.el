@@ -96,11 +96,14 @@ skipped.
 The value is a latency choice, not a cost trade-off.  Once a position-only
 edit moves the existing overlays instead of re-requesting them, a typing pass
 only renders formulas whose text changed, and the formula being edited is
-excluded from inline rendering anyway.  Measured on Neomacs 0.0.22 with 30
-keystrokes inside one formula 40 ms apart: 780 fragments handed to the display
-pipeline per burst before the overlay move, 0 after it; keystroke cost per
-burst 2015 ms before, 1199 ms after.  Waiting longer than 0.2 s therefore buys
-no work and only delays the pass."
+excluded from inline rendering anyway.  Measured on Neomacs 0.0.22 (load
+average 15, 12 runs per build) with 30 keystrokes inside one formula 40 ms
+apart: 780 fragments handed to the display pipeline per burst before the
+overlay move, 0 after it; time inside the visible-region passes 221 ms before,
+203 ms after; keystroke cost 333 ms before, 320 ms after.  Waiting longer than
+0.2 s therefore buys no work and only delays the pass.  Neomacs honours the
+delay: a 0.2 s idle timer fires after 221 ms even while a 40 ms timer keeps
+ticking."
   :type 'number)
 
 (defcustom ratex-render-strip-patterns
